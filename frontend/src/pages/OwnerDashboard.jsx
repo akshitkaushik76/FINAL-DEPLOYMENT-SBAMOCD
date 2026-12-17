@@ -219,7 +219,9 @@ tr:hover td{background:var(--surface2);}
 
 /* ─────────────────────────── CONFIG ─────────────────────────── */
 const API = import.meta.env.VITE_API_URL
-const   ml = import.meta.env.VITE_ML_URL
+  || "https://final-deployment-sbamocd.onrender.com/msme";
+const ml = import.meta.env.VITE_ML_URL
+  || "https://final-deployment-sbamocd.onrender.com/api/v1/ml";
 
 const authHeader = () => ({
   "Content-Type": "application/json",

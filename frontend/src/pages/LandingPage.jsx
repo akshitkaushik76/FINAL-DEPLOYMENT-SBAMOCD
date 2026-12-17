@@ -441,7 +441,8 @@ const styles = `
   }
 `;
 
- const API_BASE = import.meta.env.VITE_API_URL;
+ const API_BASE = import.meta.env.VITE_API_URL
+   || "https://final-deployment-sbamocd.onrender.com/msme";
 
 export default function LandingPage() {
   const navigate = useNavigate();

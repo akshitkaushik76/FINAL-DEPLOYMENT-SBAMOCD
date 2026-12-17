@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback } from "react";
 
 const API = import.meta.env.VITE_API_URL
+    || "https://final-deployment-sbamocd.onrender.com/msme";
 
 const authHeader = () => ({
     "Content-Type": "application/json",
