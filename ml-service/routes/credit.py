@@ -102,7 +102,6 @@ async def precheck_credit(req: PrecheckRequest):
     """Score a customer BEFORE issuing credit. Returns APPROVE/REVIEW/DENY."""
     try:
         payload = req.dict()
-        print(f"[DEBUG precheck] payload received: {payload}")  # ← add this
         return await precheck(payload)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))

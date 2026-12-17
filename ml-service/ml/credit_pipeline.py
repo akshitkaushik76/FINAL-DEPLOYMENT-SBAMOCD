@@ -7,6 +7,7 @@ from sklearn.model_selection import train_test_split, StratifiedKFold, cross_val
 from xgboost import XGBClassifier
 from imblearn.over_sampling import SMOTE
 import warnings
+import re
 warnings.filterwarnings("ignore")
 
 import sys, os
@@ -581,11 +582,6 @@ async def precheck_credit_risk(payload: dict):
     customer_code = payload.get("customer_code")
     credit_amount = float(payload.get("creditAmount", 0))
 
-    print(f"[DEBUG] branch_code={branch_code}")
-    print(f"[DEBUG] phone_number={phone_number} type={type(phone_number)}")
-    print(f"[DEBUG] customer_code={customer_code}")
-    print(f"[DEBUG] credit_amount={credit_amount}")
-
     if not branch_code:
         raise ValueError("branch_code is required.")
     if not phone_number and not customer_code:
@@ -625,14 +621,13 @@ async def precheck_credit_risk(payload: dict):
         )
 
     # ── Fetch customer's credit history ──────────────────────
-    print(f"[DEBUG] query being built: branch={branch_code} phone={phone_number}")
     db    = get_db()
     query = {"branch_code": branch_code}
     if phone_number:
         from bson import Int64
         query["phoneNumber"] = {"$in": [phone_number, Int64(phone_number)]}
     elif customer_code:
-        query["credit_code"] = {"$regex": f"{customer_code}"}
+        query["credit_code"] = {"$regex": f"^{re.escape(str(customer_code))}"}
 
     try:
         history = await db[COLLECTIONS["credit"]].find(
@@ -646,15 +641,6 @@ async def precheck_credit_risk(payload: dict):
     for h in history:
         if "creditUtil" not in h:
             h["creditUtil"] = h.get("creditUtilisation", 0.0) or 0.0
-
-    print(f"[DEBUG] history count={len(history)}")
-    if history:
-        print(f"[DEBUG] sample keys        = {list(history[0].keys())}")
-        print(f"[DEBUG] paymentCount       = {history[0].get('paymentCount')}")
-        print(f"[DEBUG] daysToFirstPayment = {history[0].get('daysToFirstPayment')}")
-        print(f"[DEBUG] totalDaysToRepay   = {history[0].get('totalDaysToRepay')}")
-        print(f"[DEBUG] delayDays          = {history[0].get('delayDays')}")
-        print(f"[DEBUG] creditUtil         = {history[0].get('creditUtil')}")
 
     # ── No history → REVIEW ───────────────────────────────────
     if not history:
@@ -753,14 +739,8 @@ async def precheck_credit_risk(payload: dict):
             "creditUtil":         float(round(min(overall_util, 1.0), 4)),
         }
 
-        print(f"[DEBUG] row built: {row}")
-
         import pandas as pd
         df = pd.DataFrame([row])
-
-        print(f"[DEBUG] df columns  = {df.columns.tolist()}")
-        print(f"[DEBUG] FEATURES    = {FEATURES}")
-        print(f"[DEBUG] df[FEATURES]= {df[FEATURES].values}")
 
         X    = bundle["scaler"].transform(df[FEATURES].values)
         prob = float(bundle["model"].predict_proba(X)[0][1])

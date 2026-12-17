@@ -11,6 +11,11 @@ const sales_schema = mongoose.Schema({
                 type:String,
                 required:true,
             },
+            product_type:{
+                type:String,
+                enum:['standard','measured'],
+                default:'standard'
+            },
             quantity:{
                 type:Number,
                 required:true,

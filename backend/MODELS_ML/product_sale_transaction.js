@@ -3,6 +3,7 @@ const mongoose = require('mongoose');
 const ProductSaleTransactionSchema = new mongoose.Schema({
 
     product_code: { type: String, required: true, index: true },
+    product_type: { type: String, enum: ['standard', 'measured'], default: 'standard' },
     branch_code: { type: String, required: true, index: true },
     business_code: { type: String, required: true, index: true },
 

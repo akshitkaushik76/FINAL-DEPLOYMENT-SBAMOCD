@@ -6,6 +6,7 @@ const product = require('../MODELS/product');
 const mongoose = require('mongoose')
 const customer_business = require('../MODELS/customer_buisness');
 const customer = require('../MODELS/customer');
+const measured_product = require('../MODELS/measured_product');
 //probability for the race is condition is low, but still exists
 async function create_branch_code(business_code) {
     const counter = await Counter.findOneAndUpdate(
@@ -197,9 +198,7 @@ pipeline.push(
 
 exports.get_investment_per_branch = async (req, res) => {
   try {
-    let branch_id = req.params.branchid?.trim();
-
-    console.log("incoming branch_id:", branch_id);
+    const branch_id = req.params.branchid?.trim();
 
     if (!branch_id || !mongoose.Types.ObjectId.isValid(branch_id)) {
       return res.status(400).json({
@@ -208,29 +207,28 @@ exports.get_investment_per_branch = async (req, res) => {
       });
     }
 
-    const result = await product.aggregate([
-      {
-        $match: {
-          branch_id: new mongoose.Types.ObjectId(branch_id)
-        }
-      },
-      {
-        $group: {
-          _id: "$branch_id",
-          total_investment: {
-            $sum: {
-              $multiply: ["$cost_price", "$quantity"]
-            }
-          }
-        }
-      }
+    const branchObjectId = new mongoose.Types.ObjectId(branch_id);
+    const [regularProducts, measuredProducts] = await Promise.all([
+      product.aggregate([
+        { $match:{ branch_id:branchObjectId } },
+        { $group:{
+          _id:null,
+          total_investment:{ $sum:{ $multiply:["$cost_price", "$quantity"] } }
+        } }
+      ]),
+      measured_product.aggregate([
+        { $match:{ branchid:branchObjectId } },
+        { $group:{
+          _id:null,
+          total_investment:{ $sum:{ $multiply:["$cost_price", "$quantity"] } }
+        } }
+      ])
     ]);
-
-    console.log("aggregation result:", result);
 
     res.status(200).json({
       status: "success",
-      total_investment: result[0]?.total_investment || 0
+      total_investment: (regularProducts[0]?.total_investment || 0)
+        + (measuredProducts[0]?.total_investment || 0)
     });
 
   } catch (error) {
@@ -287,7 +285,7 @@ exports.get_active_customer_business = async (req, res, next) => {
         for(let key in customers) {
            const customer_code = customers[key].customer_code
            const customer_name = await customer.findOne({customer_code}).select('+customer_name');
-           const data = customer[key];
+           const data = customers[key];
            customer_data.push({
             data,
             customer_name

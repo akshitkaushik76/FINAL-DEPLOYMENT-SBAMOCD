@@ -1,12 +1,11 @@
 const mongoose = require('mongoose');
 const product = require('./../MODELS/product');
-const Mproduct = require('./../MODELS/measured_product')
-const { findOneAndDelete } = require('../MODELS/customer_buisness');
+const Mproduct = require('./../MODELS/measured_product');
 
-function generate_product_code(product_name,product_per_unit_price) {
-    const product_code = `${product_name}${product_per_unit_price}`;
-    return product_code;
+function generate_product_code(product_name, product_per_unit_price) {
+    return `${product_name}${product_per_unit_price}`;
 }
+
 function compute_inclusion_date() {
     const now = new Date();
     const day = now.getDate().toString().padStart('2',0);
@@ -16,14 +15,44 @@ function compute_inclusion_date() {
 }
 
 function generate_measured_product_code(product_name,unit,selling_price) {
-    let str = ""
-    if(unit  == "kilograms") str = "kg"
-    else str = "g"
-    return `${product_name}str${selling_price}`
+    const unitCode = unit === "kilograms" ? "kg" : "g";
+    return `${product_name}${unitCode}${selling_price}`;
 }
+
+function validateProduct(product, index) {
+    if (!product || typeof product !== 'object') {
+        return `Product ${index + 1} must be an object`;
+    }
+    const product_name = typeof product.product_name === 'string'
+        ? product.product_name.trim()
+        : '';
+    if (product.cost_price === undefined || product.cost_price === null || product.cost_price === ''
+        || product.selling_price === undefined || product.selling_price === null || product.selling_price === ''
+        || product.quantity === undefined || product.quantity === null || product.quantity === '') {
+        return `Product ${index + 1} must include cost price, selling price, and quantity`;
+    }
+    const cost_price = Number(product.cost_price);
+    const selling_price = Number(product.selling_price);
+    const quantity = Number(product.quantity);
+
+    if (!product_name || !Number.isFinite(cost_price) || cost_price < 0
+        || !Number.isFinite(selling_price) || selling_price < 0
+        || !Number.isFinite(quantity) || quantity < 0) {
+        return `Product ${index + 1} must have a name and non-negative numeric prices and quantity`;
+    }
+
+    return {
+        product_name,
+        product_code: generate_product_code(product_name, selling_price),
+        cost_price,
+        selling_price,
+        quantity,
+        inclusion_date: compute_inclusion_date()
+    };
+}
+
 exports.add_product = async(req,res,next)=>{
     try{
-        
         const {branchid} = req.params;
 
         if(!mongoose.Types.ObjectId.isValid(branchid)) {
@@ -33,22 +62,14 @@ exports.add_product = async(req,res,next)=>{
             })
         }
         const branch_id = new mongoose.Types.ObjectId(branchid);
-        
-        const {product_name,cost_price,selling_price,quantity} = req.body;   
-        const product_code = generate_product_code(product_name,selling_price);
-        const inclusion_date = compute_inclusion_date();
-        const product_information = {
-            product_name,
-            product_code,
-            cost_price,
-            selling_price,
-            quantity,
-            branch_id,
-            inclusion_date,
+        const product_information = validateProduct(req.body, 0);
+        if (typeof product_information === 'string') {
+            return res.status(400).json({ status:'failure', message:product_information });
         }
+        product_information.branch_id = branch_id;
         const product_data = await product.create(product_information);
         res.status(200).json({
-            status:'success!,product added successfully',
+            status:'success',
             product_data
         })
     }catch(error) {
@@ -59,6 +80,45 @@ exports.add_product = async(req,res,next)=>{
         })
     }
 }
+
+exports.bulk_add_products = async(req,res)=>{
+    try {
+        const { branchid } = req.params;
+        const { products } = req.body;
+
+        if (!mongoose.Types.ObjectId.isValid(branchid)) {
+            return res.status(400).json({ status:'failure', message:'invalid branch id' });
+        }
+        if (!Array.isArray(products) || products.length === 0 || products.length > 500) {
+            return res.status(400).json({
+                status:'failure',
+                message:'Provide between 1 and 500 products'
+            });
+        }
+
+        const validatedProducts = products.map(validateProduct);
+        const invalidIndex = validatedProducts.findIndex(item => typeof item === 'string');
+        if (invalidIndex !== -1) {
+            return res.status(400).json({
+                status:'failure',
+                message:validatedProducts[invalidIndex]
+            });
+        }
+
+        const branch_id = new mongoose.Types.ObjectId(branchid);
+        const product_data = await product.insertMany(
+            validatedProducts.map(item => ({ ...item, branch_id })),
+            { ordered:true }
+        );
+        return res.status(201).json({
+            status:'success',
+            count:product_data.length,
+            products:product_data
+        });
+    } catch (error) {
+        return res.status(500).json({ status:'failure', message:error.message });
+    }
+};
 
 
 exports.update_product_information = async(req,res,next)=>{
@@ -73,35 +133,38 @@ exports.update_product_information = async(req,res,next)=>{
         })
       }
       const branch_id = new mongoose.Types.ObjectId(branchid);
-      let updated_data;
-      if(req.body.quantity === undefined) {
-         const data_object = {
-            ...req.body,
-            updation_date:compute_inclusion_date()
-         }
-          updated_data = await product.findOneAndUpdate(
-            {branch_id,product_code},
-            data_object,
-            {new:true}
-          )
+      const { quantity, cost_price, selling_price } = req.body;
+      if ([quantity, cost_price, selling_price].every(value => value === undefined)) {
+        return res.status(400).json({
+            status:'failure',
+            message:'Provide at least one product field to update'
+        });
       }
-      else{
-        const fetch_product = await product.findOne({branch_id,product_code});
-        const quantity = fetch_product.quantity;
-        const data_object = {
-            ...req.body,
-            quantity:quantity+req.body.quantity,
-            updation_date:compute_inclusion_date()
-        }
-        updated_data = await product.findOneAndUpdate({branch_id,product_code},
-            {
-                $inc:{quantity:req.body.quantity},
-               $set:{updation_date:compute_inclusion_date()}
-            },
-        
-            {new:true});
+      if (quantity !== undefined && (quantity === null || quantity === ''
+          || !Number.isFinite(Number(quantity)) || Number(quantity) < 0)) {
+        return res.status(400).json({ status:'failure', message:'invalid quantity' });
       }
-      
+      if (cost_price !== undefined && (cost_price === null || cost_price === ''
+          || !Number.isFinite(Number(cost_price)) || Number(cost_price) < 0)) {
+        return res.status(400).json({ status:'failure', message:'invalid cost price' });
+      }
+      if (selling_price !== undefined && (selling_price === null || selling_price === ''
+          || !Number.isFinite(Number(selling_price)) || Number(selling_price) < 0)) {
+        return res.status(400).json({ status:'failure', message:'invalid selling price' });
+      }
+
+      const update = { $set:{ updation_date:compute_inclusion_date() } };
+      if (quantity !== undefined) update.$inc = { quantity:Number(quantity) };
+      if (cost_price !== undefined) update.$set.cost_price = Number(cost_price);
+      if (selling_price !== undefined) update.$set.selling_price = Number(selling_price);
+      const updated_data = await product.findOneAndUpdate(
+        { branch_id, product_code },
+        update,
+        { new:true, runValidators:true }
+      );
+      if (!updated_data) {
+        return res.status(404).json({ status:'failure', message:'product not found' });
+      }
       res.status(200).json({
         status:'success',
         updated_data
@@ -185,7 +248,7 @@ exports.get_products = async (req, res) => {
 
 exports.updatequantity = async (req, res, next) => {
     try {
-        const { branch_id, business_code } = req.params;
+        const { branch_id } = req.params;
         const { product_code } = req.query;    // ← from query string
         const { new_quantity }  = req.body;
 
@@ -194,20 +257,21 @@ exports.updatequantity = async (req, res, next) => {
                 status: 'failure', message: 'product_code is required'
             });
         }
-        if (new_quantity == null || new_quantity < 0) {
+        if (new_quantity == null || new_quantity === ''
+            || !Number.isFinite(Number(new_quantity)) || Number(new_quantity) < 0) {
             return res.status(400).json({
                 status: 'failure', message: 'invalid quantity'
             });
         }
 
-        const mongoose   = require('mongoose');
-        const branch_obj = mongoose.Types.ObjectId.isValid(branch_id)
-            ? new mongoose.Types.ObjectId(branch_id)
-            : branch_id;
+        if (!mongoose.Types.ObjectId.isValid(branch_id)) {
+            return res.status(400).json({ status:'failure', message:'invalid branch id' });
+        }
+        const branch_obj = new mongoose.Types.ObjectId(branch_id);
 
         const updated = await product.findOneAndUpdate(
-            { branch_id: branch_obj, business_code, product_code },
-            { $set: { quantity: new_quantity, updation_date: compute_inclusion_date() } },
+            { branch_id: branch_obj, product_code },
+            { $set: { quantity: Number(new_quantity), updation_date: compute_inclusion_date() } },
             { new: true, runValidators: true }
         );
 
@@ -227,7 +291,7 @@ exports.updatequantity = async (req, res, next) => {
 
 exports.delete_product_information = async (req, res, next) => {
     try {
-        const { business_code, branch_id } = req.params;
+        const { branch_id } = req.params;
         const { product_code } = req.query;    // ← from query string
 
         if (!product_code) {
@@ -236,13 +300,12 @@ exports.delete_product_information = async (req, res, next) => {
             });
         }
 
-        const mongoose   = require('mongoose');
-        const branch_obj = mongoose.Types.ObjectId.isValid(branch_id)
-            ? new mongoose.Types.ObjectId(branch_id)
-            : branch_id;
+        if (!mongoose.Types.ObjectId.isValid(branch_id)) {
+            return res.status(400).json({ status:'failure', message:'invalid branch id' });
+        }
+        const branch_obj = new mongoose.Types.ObjectId(branch_id);
 
         const deleted = await product.findOneAndDelete({
-            business_code,
             branch_id: branch_obj,
             product_code
         });
@@ -267,28 +330,41 @@ exports.delete_product_information = async (req, res, next) => {
 
 exports.add_measured_product = async(req,res,next)=>{
     try{
-       const {business_code,branchid} = req.params;
-       const {product_name,unit,quantity,cost_price,selling_price} = req.body;
+       const {branchid} = req.params;
+       const {business_code,product_name,unit,quantity,cost_price,selling_price} = req.body;
+       if (!mongoose.Types.ObjectId.isValid(branchid)) {
+            return res.status(400).json({ status:'failure', message:'invalid branch id' });
+        }
+       const normalizedName = typeof product_name === 'string' ? product_name.trim() : '';
+       if (quantity == null || quantity === '' || cost_price == null || cost_price === ''
+           || selling_price == null || selling_price === '') {
+            return res.status(400).json({
+                status:'failure',
+                message:'Quantity and prices are required'
+            });
+       }
+       const values = [quantity, cost_price, selling_price].map(Number);
+       if (!normalizedName || !['kilograms', 'grams'].includes(unit)
+           || !values.every(Number.isFinite) || values[0] <= 0
+           || values[1] < 0 || values[2] < 0) {
+            return res.status(400).json({
+                status:'failure',
+                message:'Provide a name, valid unit, positive quantity, and non-negative prices'
+            });
+       }
        const payload = {
         business_code,
-        branchid,
-        product_name,
-        product_code:generate_measured_product_code(product_name,unit,selling_price),
+        branchid:new mongoose.Types.ObjectId(branchid),
+        product_name:normalizedName,
+        product_code:generate_measured_product_code(normalizedName,unit,values[2]),
         unit,
-        quantity,
-        cost_price,
-        selling_price,
+        quantity:values[0],
+        cost_price:values[1],
+        selling_price:values[2],
         date_of_inclusion:compute_inclusion_date()
        }
 
-         if(!mongoose.Types.ObjectId.isValid(branchid)) {
-            return res.status(400).json({
-                status:'failure',
-                message:'invalid branch id'
-            })
-        }
         const new_product_data = await Mproduct.create(payload);
-
         res.status(200).json({
             status:'success',
             information:new_product_data
@@ -298,6 +374,32 @@ exports.add_measured_product = async(req,res,next)=>{
         res.status(500).json({
             status:'failure',
             message:error.message
+        })
+    }
+}
+
+exports.get_measured_products = async(req,res,next)=>{
+    try{
+        const {branch_id} = req.params;
+
+         const branch_obj = mongoose.Types.ObjectId.isValid(branch_id)
+            ? new mongoose.Types.ObjectId(branch_id)
+            : branch_id;
+
+         if (!mongoose.Types.ObjectId.isValid(branch_id)) {
+             return res.status(400).json({ status:'failure', message:'invalid branch id' });
+        }
+         const measured_product_data = await Mproduct.find({ branchid:branch_obj });
+
+        res.status(200).json({
+            status:'success',
+            information:measured_product_data
+        })
+
+    } catch(err) {
+        res.status(500).json({
+            status:'failure',
+            message:err.message
         })
     }
 }

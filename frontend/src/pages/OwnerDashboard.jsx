@@ -1,5 +1,7 @@
 import { useState, useEffect, useCallback,useRef } from "react";
 
+const escapeRegExp = value => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
 /* ─────────────────────────── STYLES ─────────────────────────── */
 const css = `
 @import url('https://fonts.googleapis.com/css2?family=Syne:wght@400;600;700;800&family=DM+Mono:wght@400;500&family=DM+Sans:wght@300;400;500&display=swap');
@@ -216,8 +218,8 @@ tr:hover td{background:var(--surface2);}
 `;
 
 /* ─────────────────────────── CONFIG ─────────────────────────── */
-const API = import.meta.env.VITE_API_BASE
-const   ml = import.meta.env.VITE_ML_API
+const API = import.meta.env.VITE_API_URL
+const   ml = import.meta.env.VITE_ML_URL
 
 const authHeader = () => ({
   "Content-Type": "application/json",
@@ -284,7 +286,7 @@ function Overview({ owner }) {
 }
 
 /* 2. BRANCHES */
-function Branches({ owner, selectedBranch }) {
+function Branches({ owner, selectedBranch, onBranchCreated }) {
   const [alert, show] = useAlert();
   const [loading, setLoading] = useState(false);
   const [activeTab, setActiveTab] = useState("profits-branch");
@@ -324,6 +326,7 @@ function Branches({ owner, selectedBranch }) {
       if (!r.ok) throw new Error(d.message);
       show("success", "Branch created successfully!");
       setResult(d);
+      if (d?.branch_data) onBranchCreated?.(d.branch_data);
     } catch (e) {
       show("error", e.message);
     } finally {
@@ -1208,7 +1211,166 @@ function Branches({ owner, selectedBranch }) {
 //     </div>
 //   );
 // }
-function Products({ selectedBranch }) {
+function AddMeasuredProduct({ owner, selectedBranch, onAdded }) {
+  const [alert, show] = useAlert();
+  const [loading, setLoading] = useState(false);
+  const [result, setResult] = useState(null);
+  const [form, setForm] = useState({
+    product_name: "",
+    unit: "kilograms",
+    quantity: "",
+    cost_price: "",
+    selling_price: "",
+  });
+
+  const upd = (key, value) => setForm(current => ({ ...current, [key]:value }));
+  const margin = (cost, sell) => {
+    const costPrice = Number(cost);
+    const sellingPrice = Number(sell);
+    if (!cost || !sell || sellingPrice === 0) return null;
+    return (((sellingPrice - costPrice) / sellingPrice) * 100).toFixed(1);
+  };
+
+  const resetForm = () => setForm({
+    product_name:"",
+    unit:"kilograms",
+    quantity:"",
+    cost_price:"",
+    selling_price:""
+  });
+
+  const submit = async event => {
+    event.preventDefault();
+    if (!owner?.business_code) {
+      show("error", "Owner data not loaded yet");
+      return;
+    }
+    if (!selectedBranch?._id) {
+      show("error", "No branch selected");
+      return;
+    }
+
+    const { product_name, unit, quantity, cost_price, selling_price } = form;
+    if (!product_name.trim() || !["kilograms", "grams"].includes(unit)
+        || quantity === "" || cost_price === "" || selling_price === "") {
+      show("error", "All fields are required");
+      return;
+    }
+    if (![quantity, cost_price, selling_price].every(value => Number.isFinite(Number(value)))
+        || Number(quantity) <= 0 || Number(cost_price) < 0 || Number(selling_price) < 0) {
+      show("error", "Quantity must be positive and prices must be non-negative numbers");
+      return;
+    }
+
+    setLoading(true);
+    setResult(null);
+    try {
+      const response = await fetch(
+        `${API}/add-measurable-product/${owner.business_code}/${selectedBranch._id}/`,
+        {
+          method:"POST",
+          headers:authHeader(),
+          body:JSON.stringify({
+            business_code:owner.business_code,
+            product_name:product_name.trim(),
+            unit,
+            quantity:Number(quantity),
+            cost_price:Number(cost_price),
+            selling_price:Number(selling_price)
+          })
+        }
+      );
+      const data = await response.json();
+      if (!response.ok || data.status === "failure") {
+        throw new Error(data.message || "Failed to add product");
+      }
+
+      show("success", `"${product_name.trim()}" added successfully!`);
+      setResult(data.information);
+      resetForm();
+      onAdded?.();
+    } catch (error) {
+      show("error", error.message);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const pct = margin(form.cost_price, form.selling_price);
+
+  return (
+    <div className="card">
+      <Alert alert={alert} />
+      {selectedBranch && (
+        <div style={{ marginBottom:"1rem" }}>
+          <span className="badge badge-accent">
+            ◆ {selectedBranch.branch_name} · {selectedBranch.branch_code}
+          </span>
+        </div>
+      )}
+      <form onSubmit={submit}>
+        <div className="form-grid">
+          <div className="field">
+            <label>Product name</label>
+            <input value={form.product_name}
+              onChange={event => upd("product_name", event.target.value)}
+              placeholder="e.g. Basmati Rice" />
+          </div>
+          <div className="field">
+            <label>Unit</label>
+            <select value={form.unit} onChange={event => upd("unit", event.target.value)}>
+              <option value="kilograms">Kilograms (kg)</option>
+              <option value="grams">Grams (g)</option>
+            </select>
+          </div>
+          <div className="field">
+            <label>Quantity in stock ({form.unit === "kilograms" ? "kg" : "g"})</label>
+            <input type="number" min="0" step="any" value={form.quantity}
+              onChange={event => upd("quantity", event.target.value)} placeholder="0" />
+          </div>
+          <div className="field">
+            <label>Cost price per {form.unit === "kilograms" ? "kg" : "g"}</label>
+            <input type="number" min="0" step="any" value={form.cost_price}
+              onChange={event => upd("cost_price", event.target.value)} placeholder="0.00" />
+          </div>
+          <div className="field">
+            <label>Selling price per {form.unit === "kilograms" ? "kg" : "g"}</label>
+            <input type="number" min="0" step="any" value={form.selling_price}
+              onChange={event => upd("selling_price", event.target.value)} placeholder="0.00" />
+          </div>
+        </div>
+        {pct !== null && (
+          <div style={{ fontSize:"0.78rem", color:"var(--muted)", marginBottom:"1rem" }}>
+            Estimated margin: <span style={{ color:"var(--accent)" }}>{pct}%</span>
+          </div>
+        )}
+        <button className="btn btn-primary" type="submit" disabled={loading}>
+          {loading ? <Spinner dark /> : "＋"} {loading ? "Adding..." : "Add weighed product"}
+        </button>
+      </form>
+      {result && (
+        <>
+          <div className="divider" />
+          <div className="card-sm">
+            <div style={{ fontSize:"0.78rem", color:"var(--muted)", marginBottom:"8px" }}>
+              LAST ADDED
+            </div>
+            <table><tbody>
+              <tr><td>Product</td><td className="mono">{result.product_name}</td></tr>
+              <tr><td>Code</td><td className="mono">{result.product_code}</td></tr>
+              <tr><td>Unit</td><td className="mono">{result.unit}</td></tr>
+              <tr><td>Quantity</td><td className="mono">{result.quantity}</td></tr>
+              <tr><td>Cost price</td><td className="mono">₹{result.cost_price}</td></tr>
+              <tr><td>Selling price</td><td className="mono">₹{result.selling_price}</td></tr>
+            </tbody></table>
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
+function Products({ owner,selectedBranch }) {
   const [alert, show]   = useAlert();
   const [activeTab, setActiveTab] = useState("view");
   const [loading, setLoading]     = useState(false);
@@ -1219,6 +1381,9 @@ function Products({ selectedBranch }) {
   const [addForm, setAddForm] = useState({
     product_name: "", cost_price: "", selling_price: "", quantity: ""
   });
+  const [bulkRows, setBulkRows] = useState([
+    { product_name:"", cost_price:"", selling_price:"", quantity:"" }
+  ]);
 
   // Update stock form
   const [updateForm, setUpdateForm] = useState({
@@ -1241,19 +1406,36 @@ function Products({ selectedBranch }) {
   const updAdd = upd(addForm, setAddForm);
   const updUpd = upd(updateForm, setUpdateForm);
   const updQty = upd(setQtyForm, setSetQtyForm);
+  const regularProducts = products.filter(item => item.product_type !== "measured");
+
+  const updateBulkRow = (index, key, value) => {
+    setBulkRows(rows => rows.map((row, rowIndex) =>
+      rowIndex === index ? { ...row, [key]:value } : row
+    ));
+  };
 
   const fetchProducts = async () => {
     if (!selectedBranch?._id) return;
     setPL(true);
     setProducts([]);
     try {
-      const r = await fetch(
-        `${API}/get-products/${selectedBranch._id}`,
-        { headers: authHeader() }
-      );
-      const d = await r.json();
-      if (!r.ok) throw new Error(d.message);
-      setProducts(d?.products || []);
+      const [regularResponse, measuredResponse] = await Promise.all([
+        fetch(`${API}/get-products/${selectedBranch._id}`, { headers:authHeader() }),
+        fetch(`${API}/get-measured-products/${selectedBranch._id}`, { headers:authHeader() })
+      ]);
+      const [regularData, measuredData] = await Promise.all([
+        regularResponse.json(),
+        measuredResponse.json()
+      ]);
+      if (!regularResponse.ok) throw new Error(regularData.message);
+      if (!measuredResponse.ok) throw new Error(measuredData.message);
+      setProducts([
+        ...(regularData.products || []),
+        ...(measuredData.information || []).map(item => ({
+          ...item,
+          product_type:"measured"
+        }))
+      ]);
     } catch (e) {
       show("error", e.message);
     } finally {
@@ -1268,8 +1450,13 @@ function Products({ selectedBranch }) {
   const addProduct = async () => {
     if (!selectedBranch?._id) { show("error", "No branch selected"); return; }
     const { product_name, cost_price, selling_price, quantity } = addForm;
-    if (!product_name || !cost_price || !selling_price || !quantity) {
+    if (!product_name.trim() || cost_price === "" || selling_price === "" || quantity === "") {
       show("error", "All fields are required"); return;
+    }
+    if (![cost_price, selling_price, quantity].every(value =>
+      Number.isFinite(Number(value)) && Number(value) >= 0
+    )) {
+      show("error", "Prices and quantity must be non-negative numbers"); return;
     }
     setLoading(true);
     try {
@@ -1292,15 +1479,62 @@ function Products({ selectedBranch }) {
     finally { setLoading(false); }
   };
 
+  const addProductsInBulk = async () => {
+    if (!selectedBranch?._id) { show("error", "No branch selected"); return; }
+    if (bulkRows.some(row => !row.product_name.trim()
+        || row.cost_price === "" || row.selling_price === "" || row.quantity === "")) {
+      show("error", "Complete every product row before submitting"); return;
+    }
+    const invalidRow = bulkRows.some(row =>
+      ![row.cost_price, row.selling_price, row.quantity].every(value =>
+        Number.isFinite(Number(value)) && Number(value) >= 0
+      )
+    );
+    if (invalidRow) {
+      show("error", "Prices and quantities must be non-negative numbers"); return;
+    }
+
+    setLoading(true);
+    try {
+      const response = await fetch(`${API}/bulk-add-products/${selectedBranch._id}`, {
+        method:"POST",
+        headers:authHeader(),
+        body:JSON.stringify({
+          products:bulkRows.map(row => ({
+            product_name:row.product_name.trim(),
+            cost_price:Number(row.cost_price),
+            selling_price:Number(row.selling_price),
+            quantity:Number(row.quantity)
+          }))
+        })
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.message || "Bulk product creation failed");
+
+      show("success", `${data.count} products added successfully`);
+      setBulkRows([{ product_name:"", cost_price:"", selling_price:"", quantity:"" }]);
+      fetchProducts();
+    } catch (error) {
+      show("error", error.message);
+    } finally {
+      setLoading(false);
+    }
+  };
+
   const updateProduct = async () => {
     if (!selectedBranch?._id) { show("error", "No branch selected"); return; }
     if (!updateForm.product_code) { show("error", "Product code required"); return; }
+    if ([updateForm.quantity, updateForm.selling_price, updateForm.cost_price]
+      .every(value => value === "")) {
+      show("error", "Enter at least one value to update");
+      return;
+    }
     setLoading(true);
     try {
       const body = {};
-      if (updateForm.quantity)      body.quantity      = Number(updateForm.quantity);
-      if (updateForm.selling_price) body.selling_price = Number(updateForm.selling_price);
-      if (updateForm.cost_price)    body.cost_price    = Number(updateForm.cost_price);
+      if (updateForm.quantity !== "")      body.quantity      = Number(updateForm.quantity);
+      if (updateForm.selling_price !== "") body.selling_price = Number(updateForm.selling_price);
+      if (updateForm.cost_price !== "")    body.cost_price    = Number(updateForm.cost_price);
       const r = await fetch(
         `${API}/update-product/${selectedBranch._id}/${updateForm.product_code}`,
         { method:"PATCH", headers:authHeader(), body:JSON.stringify(body) }
@@ -1339,31 +1573,63 @@ const setExactQuantity = async () => {
     finally { setLoading(false); }
 };
   // ── NEW: Delete product ───────────────────────────────────
- const deleteProduct = async () => {
-    if (!deleteCode.trim())    { show("error", "Product code required"); return; }
-    if (deleteConfirm !== deleteCode) {
+const deleteProduct = async () => {
+    if (!deleteCode.trim()) {
+        show("error", "Product code required");
+        return;
+    }
+
+    if (deleteConfirm.trim() !== deleteCode.trim()) {
         show("error", "Confirmation code does not match");
         return;
     }
+
     setLoading(true);
     setDeleteResult(null);
+
     try {
-        const branchId = deleteBranchId || selectedBranch?._id || "";
-        const bizCode  = selectedBranch?.branch_code?.split("-")[0] || "";
-        // product_code goes as query param
-        const url = `${API}/delete-product/${bizCode}/${branchId}?product_code=${encodeURIComponent(deleteCode)}`;
-        const r = await fetch(url, {
-            method:  "DELETE",
+        const branchId = deleteBranchId.trim() || selectedBranch?._id;
+
+        if (!branchId) {
+            throw new Error("Branch ID is missing");
+        }
+
+        const bizCode = selectedBranch?.branch_code?.split("-")[0];
+
+        if (!bizCode) {
+            throw new Error("Business code not found");
+        }
+
+        const url =
+            `${API}/delete-product/${bizCode}/${branchId}?product_code=${encodeURIComponent(deleteCode.trim())}`;
+
+        const response = await fetch(url, {
+            method: "DELETE",
             headers: authHeader()
         });
-        const d = await r.json();
-        if (!r.ok) throw new Error(d.message);
+
+        const data = await response.json();
+
+        if (!response.ok) {
+            throw new Error(data.message || "Delete failed");
+        }
+
         show("success", `Product "${deleteCode}" deleted.`);
-        setDeleteResult(d);
-        setDeleteCode(""); setDeleteBranchId(""); setDeleteConfirm("");
+
+        setDeleteResult(data);
+
+        setDeleteCode("");
+        setDeleteConfirm("");
+        setDeleteBranchId("");
+
         fetchProducts();
-    } catch (e) { show("error", e.message); }
-    finally { setLoading(false); }
+
+    } catch (err) {
+        console.error(err);
+        show("error", err.message);
+    } finally {
+        setLoading(false);
+    }
 };
 
   const margin = (cost, sell) => {
@@ -1395,8 +1661,10 @@ const setExactQuantity = async () => {
   const tabs = [
     { key:"view",    label:"All Products"  },
     { key:"add",     label:"Add Product"   },
+    { key:"bulk-add",label:"Bulk Add"      },
     { key:"update",  label:"Update Stock"  },
-    { key:"manage",  label:"Manage"        },  // ← new tab
+    { key:"manage",  label:"Manage"        },
+    { key:"measured",label:"Weighed Product"}
   ];
 
   return (
@@ -1444,23 +1712,34 @@ const setExactQuantity = async () => {
                 <tbody>
                   {products.map((p, i) => (
                     <tr key={i}>
-                      <td style={{ fontWeight:500 }}>{p.product_name}</td>
+                      <td style={{ fontWeight:500 }}>
+                        {p.product_name}
+                        {p.product_type === "measured" && (
+                          <span className="badge badge-info" style={{ marginLeft:"6px" }}>
+                            weighed
+                          </span>
+                        )}
+                      </td>
                       <td className="mono" style={{ color:"var(--muted)" }}>
                         {p.product_code}
                       </td>
                       <td className="mono">
                         ₹{Number(p.cost_price).toLocaleString("en-IN")}
+                        {p.unit ? ` / ${p.unit === "kilograms" ? "kg" : "g"}` : ""}
                       </td>
                       <td className="mono" style={{ color:"var(--accent)" }}>
                         ₹{Number(p.selling_price).toLocaleString("en-IN")}
+                        {p.unit ? ` / ${p.unit === "kilograms" ? "kg" : "g"}` : ""}
                       </td>
                       <td className="mono" style={{ color:"var(--success)" }}>
                         {margin(p.cost_price, p.selling_price)}
                       </td>
-                      <td className="mono">{p.quantity}</td>
+                      <td className="mono">{p.quantity}{p.unit
+                        ? ` ${p.unit === "kilograms" ? "kg" : "g"}`
+                        : ""}</td>
                       <td>{stockBadge(p.quantity)}</td>
                       <td style={{ color:"var(--muted)", fontSize:"0.78rem" }}>
-                        {p.inclusion_date || "—"}
+                        {p.inclusion_date || p.date_of_inclusion || "—"}
                       </td>
                     </tr>
                   ))}
@@ -1542,14 +1821,87 @@ const setExactQuantity = async () => {
               )}
 
               <button className="btn btn-primary" onClick={addProduct}
-                disabled={loading || !addForm.product_name || !addForm.cost_price
-                          || !addForm.selling_price || !addForm.quantity}>
+                disabled={loading || !addForm.product_name.trim() || addForm.cost_price === ""
+                          || addForm.selling_price === "" || addForm.quantity === ""}>
                 {loading ? <Spinner dark /> : "+"} Add Product
               </button>
             </>
           )}
         </div>
       )}
+
+      {activeTab === "bulk-add" && (
+        <div className="card">
+          <ContextStrip />
+          {!selectedBranch ? (
+            <div className="alert alert-warning">⚠ No branch selected.</div>
+          ) : (
+            <>
+              <div className="section-title">Add multiple products</div>
+              <p className="stat-label" style={{ marginBottom:"1rem" }}>
+                Enter each product once, then add all rows to this branch together.
+              </p>
+              <div className="tbl-wrap" style={{ marginBottom:"1rem" }}>
+                <table>
+                  <thead><tr>
+                    <th>Product name</th><th>Quantity</th><th>Cost (₹)</th>
+                    <th>Selling (₹)</th><th></th>
+                  </tr></thead>
+                  <tbody>
+                    {bulkRows.map((row, index) => (
+                      <tr key={index}>
+                        <td><input aria-label={`Product ${index + 1} name`}
+                          value={row.product_name}
+                          onChange={event => updateBulkRow(index, "product_name", event.target.value)}
+                          placeholder="e.g. Maggi Noodles" /></td>
+                        <td><input aria-label={`Product ${index + 1} quantity`}
+                          type="number" min="0" step="any" value={row.quantity}
+                          onChange={event => updateBulkRow(index, "quantity", event.target.value)} /></td>
+                        <td><input aria-label={`Product ${index + 1} cost`}
+                          type="number" min="0" step="any" value={row.cost_price}
+                          onChange={event => updateBulkRow(index, "cost_price", event.target.value)} /></td>
+                        <td><input aria-label={`Product ${index + 1} selling price`}
+                          type="number" min="0" step="any" value={row.selling_price}
+                          onChange={event => updateBulkRow(index, "selling_price", event.target.value)} /></td>
+                        <td><button type="button" className="btn btn-ghost btn-sm"
+                          aria-label={`Remove product row ${index + 1}`}
+                          disabled={bulkRows.length === 1}
+                          onClick={() => setBulkRows(rows => rows.filter((_, i) => i !== index))}>
+                          ✕
+                        </button></td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+              <div style={{ display:"flex", gap:"0.75rem", flexWrap:"wrap" }}>
+                <button type="button" className="btn btn-ghost"
+                  disabled={loading || bulkRows.length >= 500}
+                  onClick={() => setBulkRows(rows => [
+                    ...rows,
+                    { product_name:"", cost_price:"", selling_price:"", quantity:"" }
+                  ])}>
+                  + Add another row
+                </button>
+                <button type="button" className="btn btn-primary"
+                  disabled={loading || bulkRows.length === 0}
+                  onClick={addProductsInBulk}>
+                  {loading ? <Spinner dark /> : "+"} Add {bulkRows.length} Products
+                </button>
+              </div>
+            </>
+          )}
+        </div>
+      )}
+
+      {/* ── ADD MEASURED PRODUCT ── */}
+{activeTab === "measured" && (
+  <AddMeasuredProduct
+    owner={owner}
+    selectedBranch={selectedBranch}
+    onAdded={fetchProducts}
+  />
+)}
 
       {/* ── UPDATE STOCK ── */}
       {activeTab === "update" && (
@@ -1587,13 +1939,13 @@ const setExactQuantity = async () => {
           </div>
 
           {/* Quick pick */}
-          {products.length > 0 && (
+          {regularProducts.length > 0 && (
             <div style={{ marginBottom:"1rem" }}>
               <div className="stat-label" style={{ marginBottom:"0.5rem" }}>
                 Quick pick
               </div>
               <div style={{ display:"flex", flexWrap:"wrap", gap:"6px" }}>
-                {products.map((p, i) => (
+                {regularProducts.map((p, i) => (
                   <button key={i}
                     className={`pill${updateForm.product_code === p.product_code ? " active" : ""}`}
                     onClick={() => updUpd("product_code", p.product_code)}>
@@ -1672,13 +2024,13 @@ const setExactQuantity = async () => {
             </div>
 
             {/* Quick pick */}
-            {products.length > 0 && (
+            {regularProducts.length > 0 && (
               <div style={{ marginBottom:"1rem" }}>
                 <div className="stat-label" style={{ marginBottom:"0.5rem" }}>
                   Quick pick product
                 </div>
                 <div style={{ display:"flex", flexWrap:"wrap", gap:"6px" }}>
-                  {products.map((p, i) => (
+                  {regularProducts.map((p, i) => (
                     <button key={i}
                       className={`pill${setQtyForm.product_code === p.product_code
                         ? " active" : ""}`}
@@ -1773,13 +2125,13 @@ const setExactQuantity = async () => {
             </div>
 
             {/* Quick pick for delete */}
-            {products.length > 0 && (
+            {regularProducts.length > 0 && (
               <div style={{ marginBottom:"1rem" }}>
                 <div className="stat-label" style={{ marginBottom:"0.5rem" }}>
                   Select product to delete
                 </div>
                 <div style={{ display:"flex", flexWrap:"wrap", gap:"6px" }}>
-                  {products.map((p, i) => (
+                  {regularProducts.map((p, i) => (
                     <button key={i}
                       className={`pill${deleteCode === p.product_code ? " active" : ""}`}
                       style={ deleteCode === p.product_code
@@ -1816,19 +2168,18 @@ const setExactQuantity = async () => {
               </div>
             )}
 
-            <button
-              className="btn btn-danger"
-              onClick={() => {
-                if (!deleteBranchId && selectedBranch?._id) {
-                  setDeleteBranchId(selectedBranch._id);
-                }
-                deleteProduct();
-              }}
-              disabled={loading || !deleteCode.trim()
-                        || deleteConfirm !== deleteCode}>
-              {loading ? <Spinner /> : "✕"} Delete Product
-            </button>
-
+          <button
+    type="button"
+    className="btn btn-danger"
+    onClick={deleteProduct}
+    disabled={
+        loading ||
+        !deleteCode.trim() ||
+        deleteConfirm.trim() !== deleteCode.trim()
+    }
+>
+    {loading ? <Spinner /> : "✕"} Delete Product
+</button>
             {deleteResult && (
               <div className="card-sm" style={{ marginTop:"1rem",
                    display:"flex", alignItems:"center", gap:"14px" }}>
@@ -1942,12 +2293,25 @@ function Sales({ selectedBranch }) {
 
   // Add product to cart
   const addToCart = (product) => {
+    const productType = product.product_type || "standard";
+    if (!Number.isFinite(Number(selectedQty)) || Number(selectedQty) <= 0
+        || (productType !== "measured" && !Number.isInteger(Number(selectedQty)))) {
+      show("error", "Enter a valid quantity");
+      return;
+    }
+    const existing = cart.find(i =>
+      i.product_code === product.product_code && i.product_type === productType
+    );
+    const newQuantity = Number(existing?.quantity || 0) + Number(selectedQty);
+    if (newQuantity > Number(product.quantity)) {
+      show("error", `Only ${product.quantity} ${product.unit || "units"} in stock`);
+      return;
+    }
     setCart(prev => {
-      const exists = prev.find(i => i.product_code === product.product_code);
-      if (exists) {
+      if (existing) {
         return prev.map(i =>
-          i.product_code === product.product_code
-            ? { ...i, quantity: i.quantity + selectedQty }
+          i.product_code === product.product_code && i.product_type === productType
+            ? { ...i, quantity: newQuantity }
             : i
         );
       }
@@ -1955,8 +2319,10 @@ function Sales({ selectedBranch }) {
         product_code:  product.product_code,
         product_name:  product.product_name,
         selling_price: product.selling_price,
+        product_type:  productType,
+        unit:          product.unit,
         max_qty:       product.quantity,
-        quantity:      selectedQty,
+        quantity:      Number(selectedQty),
       }];
     });
     setSearchQuery("");
@@ -1966,25 +2332,52 @@ function Sales({ selectedBranch }) {
   };
 
   // Update qty in cart
-  const updateCartQty = (code, qty) => {
-    if (qty < 1) return;
+  const updateCartQty = (code, qty, productType = "standard") => {
+    const item = cart.find(i => i.product_code === code && i.product_type === productType);
+    if (productType === "measured") {
+      setCart(prev => prev.map(i =>
+        i.product_code === code && i.product_type === productType
+          ? { ...i, quantity:qty }
+          : i
+      ));
+      return;
+    }
+    if (!Number.isFinite(Number(qty)) || Number(qty) <= 0
+        || Number(qty) > Number(item?.max_qty)
+        || (productType !== "measured" && !Number.isInteger(Number(qty)))) {
+      show("error", "Quantity must be positive and cannot exceed available stock");
+      return;
+    }
     setCart(prev => prev.map(i =>
-      i.product_code === code ? { ...i, quantity: qty } : i
+      i.product_code === code && i.product_type === productType
+        ? { ...i, quantity: Number(qty) }
+        : i
     ));
   };
 
   // Remove from cart
-  const removeFromCart = (code) => {
-    setCart(prev => prev.filter(i => i.product_code !== code));
+  const removeFromCart = (code, productType = "standard") => {
+    setCart(prev => prev.filter(i =>
+      i.product_code !== code || i.product_type !== productType
+    ));
   };
 
   // Cart totals
-  const cartTotal = cart.reduce((sum, i) => sum + i.selling_price * i.quantity, 0);
+  const cartTotal = cart.reduce((sum, i) =>
+    sum + Number(i.selling_price) * (Number(i.quantity) || 0), 0
+  );
 
   // Submit sale
   const submitSale = async () => {
     if (!selectedBranch) { show("error", "No branch selected"); return; }
     if (cart.length === 0) { show("error", "Cart is empty"); return; }
+    if (cart.some(item => !Number.isFinite(Number(item.quantity))
+        || Number(item.quantity) <= 0
+        || Number(item.quantity) > Number(item.max_qty)
+        || (item.product_type !== "measured" && !Number.isInteger(Number(item.quantity))))) {
+      show("error", "Each quantity must be valid and no greater than the available stock");
+      return;
+    }
     setLoading(true);
     try {
       const r = await fetch(
@@ -1995,7 +2388,8 @@ function Sales({ selectedBranch }) {
           body: JSON.stringify({
             items: cart.map(i => ({
               product_code: i.product_code,
-              quantity:     i.quantity,
+              product_type: i.product_type,
+              quantity:     Number(i.quantity),
             })),
             idempotency_key: idempotencyKey,
           }),
@@ -2106,7 +2500,7 @@ function Sales({ selectedBranch }) {
                             <div>
                               {/* Highlight matching text */}
                               <div style={{ fontWeight:500, fontSize:"0.85rem" }}>
-                                {p.product_name.split(new RegExp(`(${searchQuery})`, 'gi'))
+                                {p.product_name.split(new RegExp(`(${escapeRegExp(searchQuery)})`, 'gi'))
                                   .map((part, j) =>
                                     part.toLowerCase() === searchQuery.toLowerCase()
                                       ? <mark key={j} style={{
@@ -2128,14 +2522,16 @@ function Sales({ selectedBranch }) {
                                 color:"var(--accent)", fontFamily:"var(--font-mono)",
                                 fontSize:"0.85rem", fontWeight:600
                               }}>
-                                ₹{p.selling_price}
+                                ₹{p.selling_price}{p.unit
+                                  ? ` / ${p.unit === "kilograms" ? "kg" : "g"}`
+                                  : ""}
                               </div>
                               <div style={{
                                 fontSize:"0.7rem", color: p.quantity <= 10
                                   ? "var(--danger)" : "var(--muted)",
                                 marginTop:"2px"
                               }}>
-                                {p.quantity} in stock
+                                {p.quantity} {p.unit === "kilograms" ? "kg" : p.unit === "grams" ? "g" : "in stock"}
                               </div>
                             </div>
                           </div>
@@ -2160,22 +2556,16 @@ function Sales({ selectedBranch }) {
                   {/* Qty selector */}
                   <div style={{ display:"flex", alignItems:"center",
                                 gap:"6px", flexShrink:0 }}>
-                    <button
-                      className="btn btn-ghost btn-sm"
-                      onClick={() => setSelectedQty(q => Math.max(1, q - 1))}
-                    >−</button>
-                    <div style={{
-                      minWidth:"36px", textAlign:"center",
-                      fontFamily:"var(--font-mono)", fontSize:"0.9rem"
-                    }}>{selectedQty}</div>
-                    <button
-                      className="btn btn-ghost btn-sm"
-                      onClick={() => setSelectedQty(q => q + 1)}
-                    >+</button>
-                    <div style={{
-                      fontSize:"0.72rem", color:"var(--faint)",
-                      fontFamily:"var(--font-mono)"
-                    }}>qty</div>
+                    <input
+                      aria-label="Quantity to add"
+                      type="number"
+                      min="0.001"
+                      step="any"
+                      value={selectedQty}
+                      onChange={event => setSelectedQty(event.target.value)}
+                      style={{ width:"80px" }}
+                    />
+                    <div style={{ fontSize:"0.72rem", color:"var(--faint)" }}>qty</div>
                   </div>
                 </div>
               </div>
@@ -2229,30 +2619,48 @@ function Sales({ selectedBranch }) {
                               <td className="mono" style={{ color:"var(--muted)" }}>
                                 {item.product_code}
                               </td>
-                              <td className="mono">₹{item.selling_price}</td>
+                              <td className="mono">₹{item.selling_price}{item.unit
+                                ? ` / ${item.unit === "kilograms" ? "kg" : "g"}`
+                                : ""}</td>
                               <td>
                                 <div style={{ display:"flex", alignItems:"center", gap:"6px" }}>
-                                  <button
-                                    className="btn btn-ghost btn-sm"
-                                    style={{ padding:"2px 8px" }}
-                                    onClick={() => updateCartQty(item.product_code, item.quantity - 1)}
-                                  >−</button>
-                                  <span className="mono">{item.quantity}</span>
-                                  <button
-                                    className="btn btn-ghost btn-sm"
-                                    style={{ padding:"2px 8px" }}
-                                    onClick={() => updateCartQty(item.product_code, item.quantity + 1)}
-                                  >+</button>
+                                  {item.product_type === "measured" ? (
+                                    <input
+                                      aria-label={`Quantity of ${item.product_name}`}
+                                      type="number"
+                                      min="0.001"
+                                      max={item.max_qty}
+                                      step="any"
+                                      value={item.quantity}
+                                      onChange={event => updateCartQty(item.product_code, event.target.value, item.product_type)}
+                                      style={{ width:"90px" }}
+                                    />
+                                  ) : (
+                                    <>
+                                      <button
+                                        className="btn btn-ghost btn-sm"
+                                        style={{ padding:"2px 8px" }}
+                                        onClick={() => updateCartQty(item.product_code, item.quantity - 1, item.product_type)}
+                                      >−</button>
+                                      <span className="mono">{item.quantity}</span>
+                                      <button
+                                        className="btn btn-ghost btn-sm"
+                                        style={{ padding:"2px 8px" }}
+                                        onClick={() => updateCartQty(item.product_code, item.quantity + 1, item.product_type)}
+                                      >+</button>
+                                    </>
+                                  )}
+                                  {item.unit && <span className="mono">{item.unit === "kilograms" ? "kg" : "g"}</span>}
                                 </div>
                               </td>
                               <td className="mono" style={{ color:"var(--accent)" }}>
-                                ₹{(item.selling_price * item.quantity).toLocaleString("en-IN")}
+                                ₹{(Number(item.selling_price) * (Number(item.quantity) || 0)).toLocaleString("en-IN")}
                               </td>
                               <td>
                                 <button
                                   className="btn btn-ghost btn-sm"
                                   style={{ color:"var(--danger)", padding:"4px 8px" }}
-                                  onClick={() => removeFromCart(item.product_code)}
+                                  onClick={() => removeFromCart(item.product_code, item.product_type)}
                                 >✕</button>
                               </td>
                             </tr>
@@ -2333,6 +2741,9 @@ function Sales({ selectedBranch }) {
                           {s.items?.map((item, j) => (
                             <span key={j} className="badge badge-info" style={{ fontSize:"0.68rem" }}>
                               {item.product_code} ×{item.quantity}
+                              {item.product_type === "measured"
+                                ? item.unit === "kilograms" ? " kg" : " g"
+                                : ""}
                             </span>
                           ))}
                         </div>
@@ -4633,10 +5044,16 @@ export default function OwnerDashboard({ onLogout }) {
   const [owner, setOwner] = useState(null);
   const [branches,setBranches] = useState([]);
   const [selectedBranch,setSelectedBranch] = useState(null);
+  const [branchLoading, setBranchLoading] = useState(false);
+  const [branchError, setBranchError] = useState("");
 
 useEffect(() => {
   fetch(`${API}/test-payload`, { headers: authHeader() })
-    .then(r => r.json())
+    .then(async r => {
+      const data = await r.json();
+      if (!r.ok) throw new Error(data.message || "Unable to load owner account");
+      return data;
+    })
     .then(d => {
       const o = d?.data || d;
 
@@ -4646,25 +5063,48 @@ useEffect(() => {
         business_code: o.business_code,
       });
     })
-    .catch(() => {});
+    .catch(error => setBranchError(error.message));
 }, []);
 
 useEffect(()=>{
-  if(!owner?.business_code) return ;
-  fetch(`${API}/get-branches/${owner.business_code}`,{
-    headers:authHeader(),
-  })
-  .then(r => r.json())
-  .then(d => {
-    const list = d.branch_data || [];
-    setBranches(list);
+  if(!owner?.business_code) return;
+  let active = true;
 
-    if(list.length > 0) {
-      setSelectedBranch(list[0]);
+  const fetchBranches = async () => {
+    setBranchLoading(true);
+    setBranchError("");
+    try {
+      const response = await fetch(`${API}/owner-branches/${owner.business_code}`, {
+        headers:authHeader(),
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.message || "Unable to load branches");
+
+      const list = data.branch_data || [];
+      if (!active) return;
+      setBranches(list);
+      setSelectedBranch(current =>
+        list.find(branch => branch._id === current?._id) || list[0] || null
+      );
+    } catch (error) {
+      if (active) setBranchError(error.message);
+    } finally {
+      if (active) setBranchLoading(false);
     }
-  })
-  .catch(()=>{});
-},[owner]);
+  };
+
+  fetchBranches();
+  return () => { active = false; };
+},[owner?.business_code]);
+
+const handleBranchCreated = branch => {
+  setBranches(current => [
+    ...current.filter(existing => existing._id !== branch._id),
+    branch
+  ]);
+  setSelectedBranch(branch);
+  setBranchError("");
+};
 
   const logout = () => {
     localStorage.removeItem("token");
@@ -4729,27 +5169,34 @@ useEffect(()=>{
               <div className="topbar-sub">{sub}</div>
             </div>
             <div style={{ display: "flex", gap: "10px", alignItems: "center" }}>
-  <select
-    value={selectedBranch?._id || ""}
-    onChange={(e) => {
-      const b = branches.find(x => x._id === e.target.value);
-      setSelectedBranch(b);
-    }}
-    style={{
-      padding: "6px 10px",
-      background: "var(--surface2)",
-      color: "var(--text)",
-      border: "1px solid var(--border)",
-      borderRadius: "6px",
-      fontSize: "0.8rem"
-    }}
-  >
-    {branches.map(b => (
-      <option key={b._id} value={b._id}>
-        {b.branch_name} ({b.branch_code})
-      </option>
-    ))}
-  </select>
+  {branches.length > 0 ? (
+    <select
+      value={selectedBranch?._id || ""}
+      onChange={(e) => {
+        const b = branches.find(x => x._id === e.target.value);
+        setSelectedBranch(b || null);
+      }}
+      disabled={branchLoading}
+      style={{
+        padding: "6px 10px",
+        background: "var(--surface2)",
+        color: "var(--text)",
+        border: "1px solid var(--border)",
+        borderRadius: "6px",
+        fontSize: "0.8rem"
+      }}
+    >
+      {branches.map(b => (
+        <option key={b._id} value={b._id}>
+          {b.branch_name} ({b.branch_code})
+        </option>
+      ))}
+    </select>
+  ) : (
+    <button className="btn btn-ghost btn-sm" onClick={() => setPage("branches")}>
+      {branchLoading ? "Loading branches..." : "Create your first branch"}
+    </button>
+  )}
 
   <span className="badge badge-accent">
     {selectedBranch?.branch_code || "No Branch"}
@@ -4758,13 +5205,24 @@ useEffect(()=>{
           </div>
 
           <div className="content">
+            {branchError && (
+              <div className="alert alert-error" role="alert" style={{ marginBottom:"1rem" }}>
+                Unable to load branches: {branchError}
+              </div>
+            )}
             <div className="section-head">
               <div className="section-title">{title}</div>
             </div>
 
             {page === "overview" && <Overview owner={owner} selectedBranch = {selectedBranch}/>}
-            {page === "branches" && <Branches owner = {owner} selectedBranch = {selectedBranch}/>}
-            {page === "products" && <Products selectedBranch = {selectedBranch}/>}
+            {page === "branches" && (
+              <Branches
+                owner={owner}
+                selectedBranch={selectedBranch}
+                onBranchCreated={handleBranchCreated}
+              />
+            )}
+            {page === "products" && <Products owner={owner} selectedBranch={selectedBranch}/>}
             {page === "sales" && <Sales selectedBranch = {selectedBranch}/>}
             {page === "credits" && <Credits selectedBranch = {selectedBranch}/>}
             {page === "ml" && <MLSection selectedBranch = {selectedBranch}/>}

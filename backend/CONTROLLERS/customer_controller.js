@@ -73,11 +73,18 @@ exports.get_subscribed_businesses = async (req, res) => {
 exports.get_branches = async(req,res,next)=>{
     try{
         const business_code = req.params.business_code;
+        const subscription = await customer_business.findOne({
+            customer_id:req.user._id,
+            business_code
+        });
+        if (!subscription) {
+            return res.status(403).json({
+                status:'failure',
+                message:'You are not subscribed to this business'
+            });
+        }
 
         const branches = await Branches.find({business_code});
-        if(!branches || branches.length === 0) {
-            throw new Error('invalid business code');
-        }
         res.status(200).json({
             status:'success',
             branch_data:branches

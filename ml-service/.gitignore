@@ -11,3 +11,6 @@ saved_models/
 *.joblib
 .DS_Store
 *.log
+.env.development
+.env.production
+.env 

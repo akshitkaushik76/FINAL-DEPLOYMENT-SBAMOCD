@@ -12,7 +12,6 @@ exports.handleCreditCreate = async (creditDoc, branch_code, business_code) => {
      const customer_code = creditDoc.customer_code;
      const customer_phone_number = await customer.findOne({customer_code}).select("customer_phonenumber").lean();
      const phone_number = Number(customer_phone_number?.customer_phonenumber);
-     console.log("phone number->",phone_number)
      const enriched = await enrichTransaction(
         now,
         phone_number,
@@ -180,10 +179,13 @@ exports.handleSale = async (salesData, beforeStockMap, branch_code, business_cod
 
     for (let item of salesData.items) {
 
-        const before = beforeStockMap.get(item.product_code);
+        const productType = item.product_type || 'standard';
+        const before = beforeStockMap.get(`${productType}:${item.product_code}`)
+            ?? beforeStockMap.get(item.product_code);
 
         await ProductSaleTransaction.create({
             product_code: item.product_code,
+            product_type: productType,
             branch_code,
             business_code,
 

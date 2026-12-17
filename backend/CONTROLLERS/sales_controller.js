@@ -1,6 +1,7 @@
 const sales_schema = require('./../MODELS/sales');
 const sales_count = require('./../MODELS/sales_counter');
 const product_data = require('./../MODELS/product'); 
+const measured_product_data = require('./../MODELS/measured_product');
 const mongoose = require('mongoose');
 const { handleSale } = require('../ETL/etl_processor');
 const Branch = require('../MODELS/branch');
@@ -41,185 +42,164 @@ async function create_count(sales_date_string) {
 
 
  exports.add_sales = async(req,res,next)=>{
-   const {items,idempotency_key} = req.body;
    const {branch_id,branch_code} = req.params;
+    let items;
+    let idempotency_key;
 
    try{
-    
-     if(!mongoose.Types.ObjectId.isValid(branch_id)) {
-        throw new Error('invalid branch id');
-     }
-     
-     const branchObjectId = new mongoose.Types.ObjectId(branch_id);
+       ({ items, idempotency_key } = req.body || {});
+      if(!mongoose.Types.ObjectId.isValid(branch_id)) {
+         return res.status(400).json({ status:'failure', message:'invalid branch id' });
+      }
+      if(!branch_code || !Array.isArray(items) || items.length === 0
+          || typeof idempotency_key !== 'string' || !idempotency_key.trim()) {
+         return res.status(400).json({ status:'failure', message:'invalid sale input' });
+      }
 
-     if(idempotency_key) {
-        const existing = await sales_schema.findOne({idempotency_key});
-        if(existing) {
-            return res.status(200).json({
-                status:'success (retry)',
-                data:existing
-            })
-        }
-     }
-     if(!branch_code  || !Array.isArray(items) || items.length === 0) {
-        throw new Error('invalid input');
-     }
+      const branchObjectId = new mongoose.Types.ObjectId(branch_id);
+      const existing = await sales_schema.findOne({idempotency_key});
+      if(existing) {
+         return res.status(200).json({ status:'success (retry)', data:existing });
+      }
 
-     const merged = {};
-     for(let item of items) {
-        if(!item.product_code || !item.quantity || item.quantity < 0) {
-            throw new Error(`invalid item : ${item.product_code}`);
-        }
-        merged[item.product_code] = (merged[item.product_code] || 0) + item.quantity;
+      const branchData = await Branch
+         .findOne({ _id:branchObjectId, branch_code })
+         .select('business_code')
+         .lean();
+      if (!branchData) {
+         return res.status(404).json({ status:'failure', message:'branch not found' });
+      }
 
-     }
+      const merged = new Map();
+      for(const item of items) {
+         if (!item || typeof item !== 'object') {
+             return res.status(400).json({ status:'failure', message:'sale item must be an object' });
+         }
+         const product_type = item.product_type || 'standard';
+         const quantity = Number(item.quantity);
+         if(typeof item.product_code !== 'string' || !item.product_code.trim()
+             || !['standard', 'measured'].includes(product_type)
+             || !Number.isFinite(quantity) || quantity <= 0
+             || (product_type === 'standard' && !Number.isInteger(quantity))) {
+             return res.status(400).json({
+                 status:'failure',
+                 message:`invalid item: ${item.product_code || 'unknown'}`
+             });
+         }
+         const key = `${product_type}:${item.product_code}`;
+         const previous = merged.get(key);
+         merged.set(key, {
+             product_code:item.product_code,
+             product_type,
+             quantity:quantity + (previous?.quantity || 0)
+         });
+         if (!Number.isFinite(merged.get(key).quantity)) {
+             return res.status(400).json({
+                 status:'failure',
+                 message:`invalid quantity: ${item.product_code}`
+             });
+         }
+      }
+      const normalizedItems = Array.from(merged.values());
+      const beforeStockMap = new Map();
+      const stockChanges = [];
+      let total_sale_cost = 0;
+      let total_profit = 0;
+      const formattedItems = [];
 
-     const normalized_Items = Object.entries(merged).map(
-        ([product_code,quantity]) => ({product_code,quantity})
-     );
+      try {
+         for (const item of normalizedItems) {
+             const inventory = item.product_type === 'measured'
+                 ? measured_product_data
+                 : product_data;
+             const branchField = item.product_type === 'measured' ? 'branchid' : 'branch_id';
+             const filter = {
+                 [branchField]:branchObjectId,
+                 product_code:item.product_code,
+                 quantity:{ $gte:item.quantity }
+             };
+             const current = await inventory.findOne({
+                 [branchField]:branchObjectId,
+                 product_code:item.product_code
+             });
+             if (!current) {
+                 const error = new Error(`product not found: ${item.product_code}`);
+                 error.statusCode = 404;
+                 throw error;
+             }
+             if (current.quantity < item.quantity) {
+                 const error = new Error(`insufficient stock: ${item.product_code}`);
+                 error.statusCode = 409;
+                 throw error;
+             }
 
-     const productCodes = normalized_Items.map(i => i.product_code);
+             const updated = await inventory.findOneAndUpdate(
+                 filter,
+                 { $inc:{ quantity:-item.quantity } },
+                 { new:true, runValidators:true }
+             );
+             if (!updated) {
+                 const error = new Error(`insufficient stock: ${item.product_code}`);
+                 error.statusCode = 409;
+                 throw error;
+             }
 
-     let retryCount = 0;
-     const MAX_RETRY = 3;
+             const mapKey = `${item.product_type}:${item.product_code}`;
+             beforeStockMap.set(mapKey, current.quantity);
+             stockChanges.push({ inventory, id:current._id, quantity:item.quantity });
 
-     while( retryCount < MAX_RETRY) {
-        let stockDeducted = false;
+             const total_cost = current.selling_price * item.quantity;
+             formattedItems.push({
+                 product_code:item.product_code,
+                 product_type:item.product_type,
+                 quantity:item.quantity,
+                 total_cost
+             });
+             total_sale_cost += total_cost;
+             total_profit += total_cost - current.cost_price * item.quantity;
+         }
 
-        try{
-            const products = await product_data.find({
-                product_code:{$in:productCodes},
-                branch_id:branchObjectId,
-            });
- 
-            const beforeStockMap = new Map();
-                products.forEach(p => {
-                beforeStockMap.set(p.product_code, p.quantity);
-            });
+         const sales_code = await create_sales_code(branch_code);
+         const sales_data = await sales_schema.create({
+             branch_code,
+             items:formattedItems,
+             issueDate:issuedate(),
+             total_sale_cost,
+             total_profit,
+             sales_code,
+             idempotency_key
+         });
 
-            const productMap = new Map();
-            products.forEach(p => productMap.set(p.product_code,p));
+         handleSale(
+             sales_data,
+             beforeStockMap,
+             branch_code,
+             branchData.business_code
+         ).catch(err => console.error("ETL Sales Error:", err));
 
-            let formatted_items = [];
-            let total_sale_cost = 0;
-            let total_profit = 0;
-            for(let item of normalized_Items) {
-                const product = productMap.get(item.product_code);
-
-                if(!product) {
-                    throw new Error(`product not found ${item.product_code}`);
-                }
-
-                if(product.quantity < item.quantity) {
-                    throw new Error(`insufficient stock :${item.product_code}`);
-                }
-
-                const total_cost = product.selling_price*item.quantity;
-
-                formatted_items.push({
-                    product_code:item.product_code,
-                    quantity:item.quantity,
-                    total_cost
-                });
-                total_sale_cost += total_cost;
-                total_profit += (total_cost - product.cost_price*item.quantity);
-            } 
-
-            const bulkOps  = normalized_Items.map(item=>({
-                updateOne:{
-                    filter:{
-                        product_code:item.product_code,
-                        branch_id:branchObjectId,
-                        quantity: {$gte:item.quantity}
-                    },
-                    update:{
-                        $inc:{quantity: -item.quantity}
-                    }
-                }
-            }));
-
-            const result = await product_data.bulkWrite(bulkOps);
-            if(result.modifiedCount !== normalized_Items.length) {
-                throw new Error("race condition");
-            }
-            stockDeducted = true;
-
-            const sales_code = await create_sales_code(branch_code);
-            const issue_date = issuedate();
-
-            const sales_data = await sales_schema.create({
-                branch_code,
-                items:formatted_items,
-                issueDate: issue_date,
-                total_sale_cost,
-                total_profit,
-                sales_code,
-                idempotency_key
-            });
-
-           // ───── FETCH BUSINESS CODE ─────
-            const branchData = await Branch
-               .findOne({ branch_code })
-               .select('business_code')
-               .lean();
-
-            if (!branchData) {
-               throw new Error("branch not found");
-            }
-
-// ───── ETL HOOK (NON-BLOCKING) ─────
-           handleSale(
-               sales_data,
-               beforeStockMap,
-               branch_code,
-              branchData.business_code
-            ).catch(err => console.error("ETL Sales Error:", err));
-
-// ───── RESPONSE ─────
-return res.status(200).json({
-    status:'success',
-    data:sales_data
-});
-        } catch(err) {
-            if(err.message.includes('race condition') && retryCount < MAX_RETRY-1) {
-                retryCount++;
-
-                await new Promise(r => setTimeout(r,50));
-                continue
-            }
-            
-            if(stockDeducted) {
-                console.log("rollback triggered");
-                const rollbackOps = normalized_Items.map(item=>({
-                    updateOne:{
-                        filter:{
-                            product_code:item.product_code,
-                            branch_id:branchObjectId
-                        },
-                        update:{
-                            $inc: {quantity: item.quantity}
-                        }
-                    }
-                }));
-
-                await product_data.bulkWrite(rollbackOps);
-            }
-
-            throw err;
-        }
-     }
+         return res.status(200).json({ status:'success', data:sales_data });
+      } catch (error) {
+         for (const change of stockChanges) {
+             await change.inventory.updateOne(
+                 { _id:change.id },
+                 { $inc:{ quantity:change.quantity } }
+             );
+         }
+         throw error;
+      }
    } catch(error) {
-    console.log("error",error.message);
+     console.error("Sale processing error:", error.message);
     if(error.code === 11000 && error.keyPattern?.idempotency_key) {
         const existing = await sales_schema.findOne({idempotency_key}) ;
+         if (existing) {
             return res.status(200).json({
-                status:'succes (retry)',
+                 status:'success (retry)',
                 data: existing
             })
-        
+         }
     }
 
-    res.status(500).json({
+    res.status(error.statusCode || 500).json({
         status:'failure',
         message:error.message
     })
@@ -254,7 +234,7 @@ exports.search_products = async (req, res) => {
         const { branchid } = req.params;
         const { q } = req.query;
 
-        if (!q || q.trim().length < 1) {
+        if (typeof q !== 'string' || q.trim().length < 1) {
             return res.status(200).json({ status: 'success', products: [] });
         }
         if (!mongoose.Types.ObjectId.isValid(branchid)) {
@@ -262,19 +242,27 @@ exports.search_products = async (req, res) => {
         }
 
         const branch_id = new mongoose.Types.ObjectId(branchid);
-
-        // Search by product_name OR product_code — fuzzy prefix match
-        const products = await product_data.find({
-            branch_id,
+        const searchTerm = q.trim().slice(0, 80).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        const searchFilter = {
             $or: [
-                { product_name: { $regex: q, $options: 'i' } },
-                { product_code: { $regex: q, $options: 'i' } },
+                { product_name: { $regex: searchTerm, $options: 'i' } },
+                { product_code: { $regex: searchTerm, $options: 'i' } },
             ]
-        })
-        .select('product_name product_code selling_price cost_price quantity')
-        .limit(8)
-        .lean();
-
+        };
+        const [standardProducts, measuredProducts] = await Promise.all([
+            product_data.find({ branch_id, ...searchFilter })
+                .select('product_name product_code selling_price cost_price quantity')
+                .limit(8)
+                .lean(),
+            measured_product_data.find({ branchid:branch_id, ...searchFilter })
+                .select('product_name product_code selling_price cost_price quantity unit')
+                .limit(8)
+                .lean()
+        ]);
+        const products = [
+            ...standardProducts.map(item => ({ ...item, product_type:'standard' })),
+            ...measuredProducts.map(item => ({ ...item, product_type:'measured' }))
+        ];
         res.status(200).json({ status: 'success', products });
     } catch (error) {
         res.status(500).json({ status: 'failure', message: error.message });

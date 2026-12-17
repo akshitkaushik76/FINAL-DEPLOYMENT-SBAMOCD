@@ -17,7 +17,9 @@ const measured_product = new mongoose.Schema({
         required:true
     },
     unit:{
-        enum:['kilograms','grams']
+        type:String,
+        enum:['kilograms','grams'],
+        required:true
     },
     quantity:{
         type:Number,
@@ -34,7 +36,7 @@ const measured_product = new mongoose.Schema({
     date_of_inclusion:{
         type:String
     },
-    updation_data:{
+    updation_date:{
         type:String
     }
 })

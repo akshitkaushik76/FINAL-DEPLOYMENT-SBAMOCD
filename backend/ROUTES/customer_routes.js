@@ -20,5 +20,6 @@ router.route('/my-credits/:branchid').get(
     auth_controller.protect_customer,
     customer_controller.get_my_credits
 );
-router.route('/get-branches/:business_code').get(customer_controller.get_branches);
+router.route('/get-branches/:business_code')
+    .get(auth_controller.protect_customer, customer_controller.get_branches);
 module.exports = router;

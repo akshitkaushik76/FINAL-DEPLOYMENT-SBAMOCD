@@ -1,6 +1,6 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useCallback } from "react";
 
-const API = import.meta.env.VITE_API_BASE
+const API = import.meta.env.VITE_API_URL
 
 const authHeader = () => ({
     "Content-Type": "application/json",
@@ -9,10 +9,10 @@ const authHeader = () => ({
 
 function useAlert() {
     const [alert, setAlert] = useState(null);
-    const show = (type, msg) => {
+    const show = useCallback((type, msg) => {
         setAlert({ type, msg });
         setTimeout(() => setAlert(null), 5000);
-    };
+    }, []);
     return [alert, show];
 }
 
@@ -214,24 +214,33 @@ export default function CustomerDashboard({ onLogout }) {
     const [credits, setCredits]       = useState(null);
     const [creditsLoading, setCL]     = useState(false);
 
-    // ── Load customer + subscriptions on mount ────────────────
-    useEffect(() => {
-        fetch(`${API}/customer-payload`, { headers: authHeader() })
-            .then(r => r.json())
-            .then(d => setCustomer(d?.customer_data || d?.data || d))
-            .catch(() => {});
-
-        fetchBusinesses();
-    }, []);
-
     const fetchBusinesses = async () => {
         try {
             const r = await fetch(`${API}/my-businesses`,
                 { headers: authHeader() });
             const d = await r.json();
+            if (!r.ok) throw new Error(d.message || "Unable to load businesses");
             setBusinesses(d?.businesses || []);
-        } catch {}
+        } catch (error) {
+            show("error", error.message);
+        }
     };
+
+    // ── Load customer + subscriptions on mount ────────────────
+    useEffect(() => {
+        const load = url => fetch(url, { headers:authHeader() }).then(async response => {
+            const data = await response.json();
+            if (!response.ok) throw new Error(data.message || "Unable to load dashboard data");
+            return data;
+        });
+
+        load(`${API}/customer-payload`)
+            .then(data => setCustomer(data?.customer_data || data?.data || data))
+            .catch(error => show("error", error.message));
+        load(`${API}/my-businesses`)
+            .then(data => setBusinesses(data?.businesses || []))
+            .catch(error => show("error", error.message));
+    }, [show]);
 
     // ── Subscribe to business ─────────────────────────────────
     const subscribeBusiness = async () => {
@@ -517,7 +526,9 @@ export default function CustomerDashboard({ onLogout }) {
                             )}
 
                             {/* Branch selector */}
-                            {branches.length > 0 && (
+                            {branchLoading ? (
+                                <span className="badge badge-info">Loading branches…</span>
+                            ) : branches.length > 0 && (
                                 <select
                                     value={selectedBranch?._id || ""}
                                     onChange={e => {

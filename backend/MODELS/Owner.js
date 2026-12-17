@@ -55,7 +55,6 @@ owner_schema.methods.comparePasswordinDb = async function(pswd,pswdDB) {
 }
 owner_schema.methods.isPasswordChanged = async function(JWTTimestamp) {
     if(this.passwordChangedAt) {
-        console.log("this password changed at",JWTTimestamp);
         const pswdChangedTimestamp = parseInt(this.passwordChangedAt.getTime()/1000,10);
         return JWTTimestamp < pswdChangedTimestamp
     }

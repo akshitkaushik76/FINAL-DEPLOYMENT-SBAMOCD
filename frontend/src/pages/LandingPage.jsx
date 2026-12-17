@@ -441,7 +441,7 @@ const styles = `
   }
 `;
 
- const API_BASE = import.meta.env.VITE_API_BASE;
+ const API_BASE = import.meta.env.VITE_API_URL;
 
 export default function LandingPage() {
   const navigate = useNavigate();

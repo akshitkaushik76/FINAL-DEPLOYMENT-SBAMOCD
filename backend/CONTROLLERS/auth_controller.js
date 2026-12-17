@@ -101,7 +101,6 @@ exports.login_customer = async(req,res,next)=>{
         }
 
         const user = await customers.findOne({customer_email}).select('+password');
-        console.log(user);
         if(!user) {
             return res.status(400).json({
                 status:'failure',
@@ -178,7 +177,6 @@ const protect = (model)=>async(req,res,next)=>{
     if(test_token && test_token.startsWith('Bearer')) {
         token = test_token.split(' ')[1];
     }
-    console.log(token);
     if(!token) {
         return res.status(400).json({
             status:'fail',
@@ -186,10 +184,8 @@ const protect = (model)=>async(req,res,next)=>{
         })
     }
     const decoded_token = await util.promisify(jwt.verify)(token,process.env.secret_string);
-    console.log(decoded_token);
 
     const user = await model.findById(decoded_token.id);
-    console.log(user);
 
     if(!user) {
         return res.status(400).json({

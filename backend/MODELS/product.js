@@ -23,7 +23,7 @@ const product_schema = mongoose.Schema({
     branch_id:{
         type:mongoose.Schema.Types.ObjectId,
         ref:'Branches',
-        requires:true,
+        required:true,
     },
     inclusion_date:{
         type:String,
